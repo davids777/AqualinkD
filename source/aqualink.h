@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <time.h>   // for pump_detail.last_direct_read
 #include "aq_serial.h"
 #include "aq_programmer.h"
 #include "sensors.h"
@@ -275,6 +276,23 @@ typedef struct pumpd
   int status;
   panel_vsp_status pStatus;  // FUTURE VSP STATUS,
   int pressureCurve;
+  /* Wall clock of the last successful direct RS485 read of rpm/watts for this
+     pump. 0 means never, which is the fail-safe default: it is explicitly
+     initialised in main_loop() alongside the other pump fields, and
+     _aqualink_data is file scope static and therefore zero initialised anyway.
+
+     Written with a plain assignment on purpose, NOT SET_IF_CHANGED. A
+     timestamp changes on every read, so routing it through SET_IF_CHANGED
+     would raise aqdata->is_dirty continuously and force a full MQTT republish
+     at pump poll rate. This field is internal bookkeeping, not published state.
+
+     Producers: processPacketFromJandyPump() (devices_jandy.c)
+                processPentairPacket()       (devices_pentair.c)
+     Consumers: the pump sweepers in iaqtouch.c, pda.c and onetouch.c, via
+                pumpDirectReadFresh()        (devices_jandy.c)
+     All run on the single serial read loop dispatched from aqualinkd.c, so no
+     locking is required. */
+  time_t last_direct_read;
 } pump_detail;
 
 // color light modes (Aqualink program, Jandy, Jandy LED, SAm/SAL, Color Logic, Intellibrite)

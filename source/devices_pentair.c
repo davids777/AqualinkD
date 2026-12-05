@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "aqualink.h"
 #include "rs_devices.h"
@@ -71,6 +72,13 @@ bool processPentairPacket(unsigned char *packet, int packet_length, struct aqual
         //aqdata->pumps[i].driveState = packet[PEN_DRIVE_STATE];
         SET_IF_CHANGED(aqdata->pumps[i].status, (packet[PEN_HI_B_STATUS] * 256) + packet[PEN_LO_B_STATUS], aqdata->is_dirty);
         SET_IF_CHANGED(aqdata->pumps[i].pressureCurve, packet[PEN_PPC], aqdata->is_dirty);
+
+        /* Stamp the direct read so iaqt_pump_update() does not clear values
+           that are actively arriving over RS485. pStatus is deliberately left
+           to the block below and to the panel protocols, which already manage
+           it for Pentair (this packet carries a real status field). See the
+           note on pump_detail.last_direct_read in aqualink.h. */
+        aqdata->pumps[i].last_direct_read = time(0);
 
         // This is for RS485 mode only (no info from OneTouch or iAqualinkTouch)
         if (!isONET_ENABLED && !isIAQT_ENABLED) {

@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "aq_serial.h"
 #include "aqualink.h"
@@ -445,10 +446,54 @@ void iaqt_pump_update(struct aqualinkdata *aqdata, int updated) {
   if (updated == -1) {
     for(int i=0; i < MAX_PUMPS; i++) {
       if ((updates & bitmask[i]) != bitmask[i]) {
+        /* Do not clear a pump whose telemetry is arriving over a direct RS485
+           read while that read is still fresh.
+
+           Some panels never list pump RPM/Watts on the iAqualink Touch status
+           page. A PDA-PS4 Combo returns only the device names, so matchPump()
+           is never reached, the pump is never flagged as seen, and this sweeper
+           discards good data from read_RS485_ePump on every page cycle. The
+           observable result is RPM and Watts alternating between the real value
+           and exactly 0 on the status page cadence.
+
+           The freshness test is what keeps this safe. If the pump stops
+           answering on the bus, the read goes stale and the clear below runs as
+           it always has, so no new failure mode is introduced. A pump that is
+           simply switched off keeps answering with zeros and needs no special
+           handling. The same guard is applied to the equivalent sweepers in
+           pda.c and onetouch.c. */
+        if (pumpDirectReadFresh(aqdata, i)) {
+          LOG(IAQT_LOG, LOG_DEBUG, "Not clearing pump %d, direct RS485 read is %.0f sec old\n",
+              i, difftime(time(0), aqdata->pumps[i].last_direct_read));
+          continue;
+        }
+
         SET_IF_CHANGED(aqdata->pumps[i].rpm, PUMP_OFF_RPM, aqdata->is_dirty);
         SET_IF_CHANGED(aqdata->pumps[i].gpm, PUMP_OFF_GPM, aqdata->is_dirty);
         SET_IF_CHANGED(aqdata->pumps[i].watts, PUMP_OFF_WAT, aqdata->is_dirty);
-        SET_IF_CHANGED(aqdata->pumps[i].pStatus, PS_OFF, aqdata->is_dirty);
+
+        /* For a directly read pump that has gone quiet, PS_OFFLINE says "stopped
+           reporting", which is materially different from PS_OFF meaning "the
+           panel says this pump is off". The distinction reaches Home Assistant
+           on the MQTT Status topic and is worth alerting on.
+
+           The log is edge triggered off the status value itself so a silent pump
+           does not emit a line on every page cycle, and it needs no extra state.
+
+           last_direct_read == 0 means no direct read has ever landed: daemon
+           startup, or a protocol whose decoder does not stamp the field. Those
+           get the pre-existing PS_OFF, both because OFFLINE means "was
+           reporting, stopped" and because difftime against 0 would log a
+           nonsense age of ~1.7 billion seconds. */
+        if (pumpIsDirectRead(aqdata, i) && aqdata->pumps[i].last_direct_read != 0) {
+          if (aqdata->pumps[i].pStatus != PS_OFFLINE) {
+            LOG(IAQT_LOG, LOG_NOTICE, "Pump %d direct RS485 read stale (%.0f sec), reverting to panel state\n",
+                i, difftime(time(0), aqdata->pumps[i].last_direct_read));
+          }
+          SET_IF_CHANGED(aqdata->pumps[i].pStatus, PS_OFFLINE, aqdata->is_dirty);
+        } else {
+          SET_IF_CHANGED(aqdata->pumps[i].pStatus, PS_OFF, aqdata->is_dirty);
+        }
         // If Virtual pump, turn it off as well.
         if (i < aqdata->num_pumps && isVBUTTON(aqdata->pumps[i].button->special_mask) && aqdata->pumps[i].button->led->state == ON ) {
           LOG(IAQT_LOG,LOG_DEBUG, "Turning off virtual button pump %d - \n",aqdata->pumps[i].pumpIndex,aqdata->pumps[i].button->label);
