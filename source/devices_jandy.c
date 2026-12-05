@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
+#include <time.h>
 
 #include "rs_devices.h"
 #include "devices_jandy.h"
@@ -639,6 +640,26 @@ bool processPacketFromJandyPump(unsigned char *packet_buffer, int packet_length,
         LOG(DJAN_LOG, LOG_INFO, "Jandy Pump Status message = RPM %d\n",( (packet_buffer[EP_HI_B_RPM] * 256) + packet_buffer[EP_LO_B_RPM]) / 4 );
         //aqdata->pumps[i].rpm = ( (packet_buffer[EP_HI_B_RPM] * 256) + packet_buffer[EP_LO_B_RPM] ) / 4;
         SET_IF_CHANGED(aqdata->pumps[i].rpm, ( (packet_buffer[EP_HI_B_RPM] * 256) + packet_buffer[EP_LO_B_RPM] ) / 4, aqdata->is_dirty);
+        /* Record that live telemetry arrived. Plain assignment for the
+           timestamp, see the note on pump_detail.last_direct_read in aqualink.h.
+
+           The direct read also owns the on/off half of pStatus. Nothing else
+           sets it on panels whose status page carries no pump lines, which left
+           Status at PS_OFF forever. Only the OFF/OFFLINE/OK states are written
+           here, so a richer state set from a panel status page (PS_PRIMING,
+           PS_ERROR) is never masked by a packet that merely proves the pump is
+           talking. An ePump that is switched off keeps answering with zeros,
+           so RPM 0 is a real "off", not an absence of data. */
+        if (aqdata->pumps[i].pStatus == PS_OFF ||
+            aqdata->pumps[i].pStatus == PS_OFFLINE ||
+            aqdata->pumps[i].pStatus == PS_OK) {
+          if (aqdata->pumps[i].pStatus == PS_OFFLINE) {
+            LOG(DJAN_LOG, LOG_NOTICE, "Jandy Pump %d direct RS485 read recovered\n", i);
+          }
+          SET_IF_CHANGED(aqdata->pumps[i].pStatus,
+                         (aqdata->pumps[i].rpm > 0 ? PS_OK : PS_OFF), aqdata->is_dirty);
+        }
+        aqdata->pumps[i].last_direct_read = time(0);
         found=true;
       }
     }
@@ -648,6 +669,18 @@ bool processPacketFromJandyPump(unsigned char *packet_buffer, int packet_length,
         LOG(DJAN_LOG, LOG_INFO, "Jandy Pump Status message = WATTS %d\n", (packet_buffer[EP_HI_B_WAT] * 256) + packet_buffer[EP_LO_B_WAT]);
         //aqdata->pumps[i].watts = (packet_buffer[EP_HI_B_WAT] * 256) + packet_buffer[EP_LO_B_WAT];
         SET_IF_CHANGED(aqdata->pumps[i].watts, (packet_buffer[EP_HI_B_WAT] * 256) + packet_buffer[EP_LO_B_WAT], aqdata->is_dirty);
+        /* See the matching comment in the RPM branch above. On/off tracking is
+           left to the RPM branch alone: a spinning pump can legitimately report
+           0 Watts for a moment (an RS panel capture in iaqtouch.c shows
+           RPM: 2750 with Watts: 0), so deriving on/off from Watts as well would
+           let the two branches fight. This branch only clears an OFFLINE state,
+           since a packet arriving is proof the pump is reporting again. */
+        if (aqdata->pumps[i].pStatus == PS_OFFLINE) {
+          LOG(DJAN_LOG, LOG_NOTICE, "Jandy Pump %d direct RS485 read recovered\n", i);
+          SET_IF_CHANGED(aqdata->pumps[i].pStatus,
+                         (aqdata->pumps[i].watts > 0 ? PS_OK : PS_OFF), aqdata->is_dirty);
+        }
+        aqdata->pumps[i].last_direct_read = time(0);
         found=true;
       }
     }
@@ -668,6 +701,46 @@ void processMissingAckPacketFromJandyPump(unsigned char destination, struct aqua
 {
   // Do nothing for the moment.
   return;
+}
+
+/* True when this pump's telemetry is being read straight off the RS485 bus
+   (read_RS485_ePump / read_RS485_vsfPump with a configured pumpID), which
+   makes the direct read more authoritative than any panel page. */
+bool pumpIsDirectRead(struct aqualinkdata *aqdata, int index)
+{
+  if (index >= aqdata->num_pumps || aqdata->pumps[index].pumpID == 0x00)
+    return false;
+
+  if (aqdata->pumps[index].prclType == JANDY)
+    return isMASK_SET(_aqconfig_.read_RS485_devmask, READ_RS485_JAN_PUMP);
+
+  if (aqdata->pumps[index].prclType == PENTAIR)
+    return isMASK_SET(_aqconfig_.read_RS485_devmask, READ_RS485_PEN_PUMP);
+
+  return false;
+}
+
+/* True while the last direct RS485 read is recent enough to be authoritative.
+
+   Above DIRECT_READ_FRESH_SEC the panel page sweepers (iaqtouch.c, pda.c,
+   onetouch.c) clear the pump exactly as they did before this change, so a
+   pump that stops answering degrades to the pre-existing behaviour rather
+   than freezing on a stale value.
+
+   The window must ride out CONSECUTIVE LOST RESPONSES, not just the polling
+   interval. Measured on a PDA-PS4 with a Jandy ePump on a noisy bus: the
+   panel polls the pump every page cycle (~8s), but the pump's response
+   frames can fail checksum in long streaks (observed decode success as low
+   as ~5-10 percent, gaps above 10 minutes), because the pump transmits
+   through its own VFD noise. 720s keeps telemetry authoritative across
+   those streaks; the cost is that a pump that genuinely dies mid-run takes
+   up to the window length to report OFFLINE. On a clean bus decodes arrive
+   every few seconds and the window is simply generous.
+   last_direct_read == 0 (never read) is always stale. */
+bool pumpDirectReadFresh(struct aqualinkdata *aqdata, int index)
+{
+  return pumpIsDirectRead(aqdata, index) &&
+         difftime(time(0), aqdata->pumps[index].last_direct_read) < DIRECT_READ_FRESH_SEC;
 }
 
 int getPumpStatus(int pumpIndex, struct aqualinkdata *aqdata)

@@ -742,10 +742,28 @@ void pump_update(struct aqualinkdata *aqdata, int updated) {
   if (updated == -1) {
     for(i=0; i < MAX_PUMPS; i++) {
       if ((updates & bitmask[i]) != bitmask[i]) {
+        /* Do not clear a pump whose telemetry is arriving over a direct RS485
+           read while that read is still fresh. The OneTouch equipment status
+           menu is a sweeper with the same absence-means-off assumption as
+           iaqt_pump_update(); see the full rationale there (iaqtouch.c). */
+        if (pumpDirectReadFresh(aqdata, i)) {
+          LOG(ONET_LOG, LOG_DEBUG, "Not clearing pump %d, direct RS485 read is fresh\n", i);
+          continue;
+        }
         SET_IF_CHANGED(aqdata->pumps[i].rpm, PUMP_OFF_RPM, aqdata->is_dirty);
         SET_IF_CHANGED(aqdata->pumps[i].gpm, PUMP_OFF_GPM, aqdata->is_dirty);
         SET_IF_CHANGED(aqdata->pumps[i].watts, PUMP_OFF_WAT, aqdata->is_dirty);
-        SET_IF_CHANGED(aqdata->pumps[i].pStatus, PS_OFF, aqdata->is_dirty);
+        /* PS_OFFLINE for a directly read pump that stopped reporting, PS_OFF
+           otherwise. Edge triggered log, deduped across all three sweepers by
+           keying off the status value itself. */
+        if (pumpIsDirectRead(aqdata, i) && aqdata->pumps[i].last_direct_read != 0) {
+          if (aqdata->pumps[i].pStatus != PS_OFFLINE) {
+            LOG(ONET_LOG, LOG_NOTICE, "Pump %d direct RS485 read stale, reverting to panel state\n", i);
+          }
+          SET_IF_CHANGED(aqdata->pumps[i].pStatus, PS_OFFLINE, aqdata->is_dirty);
+        } else {
+          SET_IF_CHANGED(aqdata->pumps[i].pStatus, PS_OFF, aqdata->is_dirty);
+        }
       }
     }
     updates = '\0';

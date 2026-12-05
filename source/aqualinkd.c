@@ -887,6 +887,7 @@ void main_loop()
     _aqualink_data.pumps[i].status = TEMP_UNKNOWN;
     _aqualink_data.pumps[i].pStatus = PS_OFF;
     _aqualink_data.pumps[i].pressureCurve = TEMP_UNKNOWN;
+    _aqualink_data.pumps[i].last_direct_read = 0; // 0 = never, see aqualink.h
 
     if (_aqualink_data.pumps[i].maxSpeed <= 0) {
       _aqualink_data.pumps[i].maxSpeed = (_aqualink_data.pumps[i].pumpType==VFPUMP?PUMP_GPM_MAX:PUMP_RPM_MAX);

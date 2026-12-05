@@ -31,6 +31,13 @@ bool processPacketFromHeatPump(unsigned char *packet_buffer, int packet_length, 
 bool processPacketToJandyLight(unsigned char *packet_buffer, int packet_length, struct aqualinkdata *aqdata);
 bool processPacketFromJandyLight(unsigned char *packet_buffer, int packet_length, struct aqualinkdata *aqdata, const unsigned char previous_packet_to);
 
+/* How long a direct RS485 pump read stays authoritative, in seconds.
+   See pumpDirectReadFresh() in devices_jandy.c. */
+#define DIRECT_READ_FRESH_SEC 720
+
+bool pumpIsDirectRead(struct aqualinkdata *aqdata, int index);
+bool pumpDirectReadFresh(struct aqualinkdata *aqdata, int index);
+
 const char *get_swg_status_msg(struct aqualinkdata *aqdata);
 
 aqledstate get_swg_led_state(struct aqualinkdata *aqdata);
